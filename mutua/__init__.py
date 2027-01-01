@@ -118,7 +118,7 @@ def recover(place: Callable[[], Placement], attempt: Callable[[Placement], T], *
                     raise
                 sleep(min(poll, left))
         elapsed = monotonic() - start
-        if remaining > 0 and elapsed > remaining:
+        if remaining > 0 and elapsed >= remaining:
             raise Unavailable("Placement deadline exceeded")
         remaining = max(0, remaining - elapsed)
         try:

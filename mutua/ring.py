@@ -39,7 +39,12 @@ def buffered(lines, progress):
             if finish not in ("stop", "length") or not "".join(text).strip():
                 raise ValueError("No finished text answer")
             return "".join(text)
-        event = json.loads(data)
+        try:
+            event = json.loads(data)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            if not line.endswith(b"\n"):
+                raise EOFError("Truncated stream event") from exc
+            raise
         if event.get("error"):
             raise RuntimeError("Inference error")
         for item in event.get("choices", []):
@@ -57,7 +62,7 @@ class Ring:
     """One caller per coordinator. Reuse within a context, then release its workers."""
 
     def __init__(self, command, model, layers, peers, port, tls, *, device="MTL0",
-                 startup=330, request_timeout=180, report=lambda event: None):
+                 startup=420, request_timeout=180, report=lambda event: None):
         if not tls.check_hostname or tls.verify_mode != ssl.CERT_REQUIRED:
             raise ValueError("Provide a verifying client TLS context")
         self.command = list(command)
@@ -171,6 +176,9 @@ class Ring:
                 exited = self.child.poll()
                 broken = isinstance(exc, (EOFError, ConnectionError, http.client.IncompleteRead,
                                           ssl.SSLEOFError))
+                if exited not in (None, 75):
+                    self.close()
+                    raise
                 if not broken and exited is None and self.peers[plan.lender].reachable():
                     if isinstance(exc, (TimeoutError, http.client.HTTPException)):
                         self.close()

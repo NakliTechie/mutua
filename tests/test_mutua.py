@@ -103,6 +103,7 @@ class RecoveryChecks(unittest.TestCase):
         adapter.start = Mock()
         adapter.close = Mock()
         adapter.child = Mock()
+        adapter.child.poll.return_value = None
         adapter.peers["a"].reachable.return_value = True
         with patch("http.client.HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
@@ -208,7 +209,7 @@ class RecoveryChecks(unittest.TestCase):
         self.assertFalse(flag.is_set())
         flag.request(15, None)
         self.assertTrue(flag.is_set())
-        flag.wait(1)
+        self.assertTrue(flag.wait(1))
 
     def test_wildcard_listener(self):
         from mutua import Placement
@@ -220,3 +221,31 @@ class RecoveryChecks(unittest.TestCase):
             adapter.port = listener.getsockname()[1]
             with self.assertRaisesRegex(RuntimeError, "port"):
                 adapter.start(Placement(None, 0, 0, 0, 0))
+
+    # 1 January second review. A healthy lender cannot repair a coordinator crash.
+    def test_crash_is_not_reclaim(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start = adapter.close = Mock()
+        adapter.child = Mock()
+        adapter.child.poll.return_value = 2
+        adapter.peers["a"].reachable.return_value = True
+        with patch("http.client.HTTPSConnection") as http:
+            http.return_value.request.side_effect = ConnectionResetError()
+            with self.assertRaises(ConnectionResetError):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [])
+            http.assert_called_once()
+
+    def test_final_group_check(self):
+        from mutua.lender import stop_group
+        with patch("mutua.lender.monotonic", side_effect=[0, 0, 0, 5]), \
+             patch("mutua.lender._signal_group", side_effect=[None, None, ProcessLookupError()]):
+            stop_group(Mock(pid=987654), grace=0)
+
+    def test_exact_deadline(self):
+        with patch("mutua.monotonic", side_effect=[0, 1]), self.assertRaises(Unavailable):
+            recover(lambda: "late", lambda x: x, wait_seconds=1)
+
+    def test_torn_event(self):
+        with self.assertRaises(EOFError):
+            buffered([b'data: {"choices": ['], lambda _: None)

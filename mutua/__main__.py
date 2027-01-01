@@ -21,6 +21,7 @@ class Shutdown:
         deadline = monotonic() + seconds
         while not self.requested and (remaining := deadline - monotonic()) > 0:
             sleep(min(.1, remaining))
+        return self.requested
 
 
 def main():

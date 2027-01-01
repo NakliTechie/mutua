@@ -47,6 +47,8 @@ def stop_group(child, grace=3):
             child.poll()
             _signal_group(child.pid, 0)
             Event().wait(.05)
+        child.poll()
+        _signal_group(child.pid, 0)
         raise TimeoutError("Worker group has not exited")
     except ProcessLookupError:
         pass
