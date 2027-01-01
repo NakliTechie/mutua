@@ -118,7 +118,6 @@ class Ring:
         log = root / "node.log"
         with log.open("wb") as out:
             env = os.environ.copy()
-            env.pop("LLAMA_ARG_SLOT_SAVE_PATH", None)
             if self.checkpoints:
                 slots = root / "slots"
                 slots.mkdir(mode=0o700, exist_ok=True)

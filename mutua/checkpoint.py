@@ -14,6 +14,13 @@ def _post(ring, plan, path, data):
     try:
         conn.request("POST", path, json.dumps(data), {"Content-Type": "application/json"})
         response = conn.getresponse()
+        if 500 <= response.status < 600 and plan.lender is not None:
+            # A status code alone does not establish that the worker withdrew.
+            exited = ring.child.poll()
+            if exited == 75 or not ring.peers[plan.lender].reachable():
+                ring.close()
+                ring.report("withdrawn")
+                raise Withdrawn("Worker disappeared before response headers")
         if response.status != 200:
             raise RuntimeError(f"{path} refused ({response.status})")
         result = json.loads(response.read())
