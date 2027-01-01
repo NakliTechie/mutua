@@ -4,22 +4,23 @@ Use a dedicated single-slot Ring node and an enrolled worker. The same model,
 tokenizer and server build must remain in place for the call. Restrict access
 to trusted clients. The llama.cpp slot endpoints can read and write snapshots.
 
-Enable the worker's optional `--weight-cache` with a private SSD directory.
-Use a matching llama.cpp RPC build that caches only weight tensors. The worker
-keeps those files after withdrawal. Plan disk space and retention separately.
+Follow [the two-Mac guide](TWO-MACS.md) to verify the complete model on
+each Mac and start the lender with `--weight-model`. Use `mutua ask` to
+run the checkpoint loop. The bundled client does this automatically.
 
-On the laptop, adapt the context in borrow.py to opt in.
+For an application, see mutua/standalone.py for the coordinator command,
+TLS context and placement function. The call has this shape.
 
 ```python
 from mutua.checkpoint import resume
 
-with Ring(cmd, args.model_id, profile.layers, {offer.name: peer},
-          args.port, tls, checkpoints=True) as ring:
+with Ring(cmd, index["sha256"], model.layers, {offer.name: peer},
+          args.port, tls, checkpoints=True, standalone=True) as ring:
     answer = resume(ring, place, [{"role": "user", "content": question}],
                     limit=256, interval=64, wait_seconds=90)
 ```
 
-Every 64 generated tokens the laptop saves the attention state in a private
+With that interval, every 64 generated tokens the laptop saves the attention state in a private
 temporary directory. It holds the exact token IDs in memory. After withdrawal
 it restores the last completed snapshot, supplies the unprocessed last token,
 and regenerates any unfinished interval. Before the first snapshot it starts

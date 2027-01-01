@@ -1,4 +1,4 @@
-"""Adapter for an enrolled Emergic coordinator. All policy stays with the host."""
+"""Adapter for a dedicated, mutually authenticated coordinator."""
 from dataclasses import dataclass
 import http.client
 import json
@@ -63,7 +63,7 @@ class Ring:
     """One caller per coordinator. Reuse within a context, then release its workers."""
 
     def __init__(self, command, model, layers, peers, port, tls, *, device="MTL0",
-                 startup=420, request_timeout=180, checkpoints=False, report=lambda event: None):
+                 startup=420, request_timeout=180, checkpoints=False, report=lambda event: None, standalone=False):
         if not tls.check_hostname or tls.verify_mode != ssl.CERT_REQUIRED:
             raise ValueError("Provide a verifying client TLS context")
         self.command = list(command)
@@ -72,6 +72,7 @@ class Ring:
         self.startup, self.request_timeout = startup, request_timeout
         self.checkpoints = checkpoints
         self.report = report
+        self.standalone = standalone
         self.child = self.current = self.directory = None
 
     def __enter__(self):
@@ -131,7 +132,9 @@ class Ring:
                 info = log.read_text(errors="replace")
                 if "Ring unavailable" in info or "Ring required:" in info:
                     raise RuntimeError("Ring refused this placement")
-                if plan.lender is None or "office ring is serving" in info:
+                ready = ("Mutua engine ready" in info if self.standalone else
+                         plan.lender is None or "office ring is serving" in info)
+                if ready:
                     try:
                         with socket.create_connection(("127.0.0.1", self.port), timeout=1):
                             self.current = key

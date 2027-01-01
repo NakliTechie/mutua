@@ -5,6 +5,7 @@ from dataclasses import asdict
 from time import monotonic, sleep
 from . import Model, Offer, choose, Unavailable
 from .lender import serve
+from . import standalone
 
 
 class Shutdown:
@@ -28,6 +29,7 @@ def main():
     parser = argparse.ArgumentParser(prog="mutua")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("plan").add_argument("file", type=argparse.FileType())
+    standalone.options(commands.add_parser("ask"))
     lend = commands.add_parser("lend")
     lend.add_argument("--idle", type=float, default=60)
     lend.add_argument("--cooldown", type=float, default=15)
@@ -37,6 +39,12 @@ def main():
                       help="Count healthy idle time during a manual pause toward cooldown")
     lend.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.action == "ask":
+        try:
+            standalone.ask(args)
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError) as e:
+            parser.error(str(e))
+        return
     if args.action == "plan":
         try:
             data = json.load(args.file)

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export PATH="$bin:$PATH"
+exec "${MUTUA_PYTHON:-python3}" -IBS "$bin/../client.py" "$@"

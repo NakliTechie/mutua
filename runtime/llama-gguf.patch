@@ -1,0 +1,291 @@
+--- a/tools/rpc/rpc-server.cpp
++++ b/tools/rpc/rpc-server.cpp
+@@ -80,4 +80,5 @@
+     int                      port        = 50052;
+     bool                     use_cache   = false;
++    std::string              weight_model;
+     int                      n_threads   = std::max(1U, std::thread::hardware_concurrency()/2);
+     std::vector<std::string> devices;
+@@ -92,4 +93,5 @@
+     fprintf(stderr, "  -H, --host HOST                  host to bind to (default: %s)\n", params.host.c_str());
+     fprintf(stderr, "  -p, --port PORT                  port to bind to (default: %d)\n", params.port);
++    fprintf(stderr, "  --weight-model PATH             serve assigned weights from one local GGUF\n");
+     fprintf(stderr, "  -c, --cache                      enable local file cache\n");
+     fprintf(stderr, "\n");
+@@ -138,4 +140,9 @@
+                 return false;
+             }
++        } else if (arg == "--weight-model") {
++            if (++i >= argc || !std::filesystem::is_regular_file(argv[i])) {
++                return false;
++            }
++            params.weight_model = argv[i];
+         } else if (arg == "-c" || arg == "--cache") {
+             params.use_cache = true;
+@@ -224,5 +231,11 @@
+     const char * cache_dir = nullptr;
+     std::string cache_dir_str;
+-    if (params.use_cache) {
++    if (!params.weight_model.empty()) {
++        if (params.use_cache) {
++            return 1;
++        }
++        cache_dir_str = "gguf:" + params.weight_model;
++        cache_dir = cache_dir_str.c_str();
++    } else if (params.use_cache) {
+         const std::filesystem::path cache_dir_path = fs_get_cache_directory() / "rpc";
+         std::error_code ec;
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -7,4 +7,5 @@
+ #include "llama.h"
+
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+@@ -1531,5 +1532,7 @@
+             }
+
+-            const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
++            // An enrolled single-file model may be mostly remote. Fault local pages on demand.
++            const bool indexed = files.size() == 1 && std::getenv("RING_FILE_ID");
++            const size_t prefetch_size = prefetch && use_mmap && !indexed ? -1 : 0;
+
+             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
+@@ -1839,5 +1842,19 @@
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
+-                ggml_backend_tensor_set(cur, data, 0, n_size);
++                bool served = false;
++                if (files.size() == 1 && std::getenv("RING_FILE_ID") && cur->buffer && !cur->view_src) {
++                    auto * dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(cur->buffer));
++                    auto * reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++                    using load_fn = bool (*)(ggml_tensor *, int, uint64_t);
++                    if (reg) {
++                        auto load = (load_fn) ggml_backend_reg_get_proc_address(reg, "ring_load_gguf");
++                        if (load) {
++                            served = load(cur, files[0]->file_id(), weight->offs);
++                        }
++                    }
++                }
++                if (!served) {
++                    ggml_backend_tensor_set(cur, data, 0, n_size);
++                }
+             }
+         } else {
+--- a/ggml/src/ggml-rpc/ggml-rpc.cpp
++++ b/ggml/src/ggml-rpc/ggml-rpc.cpp
+@@ -6,4 +6,9 @@
+ #include "log.h"
+
++#include <cstdlib>
++#ifdef __APPLE__
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ #include <array>
+ #include <chrono>
+@@ -80,4 +85,5 @@
+     RPC_CMD_COMM_FREE,
+     RPC_CMD_NONE,
++    RPC_CMD_LOAD_GGUF,
+     RPC_CMD_COUNT,
+ };
+@@ -110,4 +116,5 @@
+         case RPC_CMD_COMM_ALLREDUCE:    return "COMM_ALLREDUCE";
+         case RPC_CMD_COMM_FREE:         return "COMM_FREE";
++        case RPC_CMD_LOAD_GGUF:        return "LOAD_GGUF";
+         case RPC_CMD_NONE:              return "NONE";
+         default:                        return "UNKNOWN";
+@@ -128,4 +135,6 @@
+ // server feature flags in rpc_msg_hello_rsp::flags
+ enum rpc_dispatcher_flags : uint8_t {
++    RPC_DISPATCHER_FLAGS_INDEXED = 1 << 2,
++    RPC_DISPATCHER_FLAGS_LOCAL_GGUF = 1 << 1,
+     RPC_DISPATCHER_FLAGS_SEND_TENSOR_HASH = 1 << 0, // client should try SET_TENSOR_HASH before sending tensor data
+ };
+@@ -213,4 +222,9 @@
+ };
+
++struct ring_load_req {
++    rpc_msg_set_tensor_hash_req lookup;
++    char digest[64];
++};
++
+ struct rpc_msg_set_tensor_hash_rsp {
+     uint8_t result;
+@@ -533,4 +547,6 @@
+     void work();
+
++    bool has_index() const { return flags & RPC_DISPATCHER_FLAGS_INDEXED; }
++    bool has_local_gguf() const { return flags & RPC_DISPATCHER_FLAGS_LOCAL_GGUF; }
+     bool get_send_tensor_hash() const { return flags & RPC_DISPATCHER_FLAGS_SEND_TENSOR_HASH; }
+
+@@ -862,6 +878,50 @@
+ // to the cache directory and later served from there.
+ // hashing is slow (~1 GB/s), so only do it when the server asks for tensor hashes.
++// Match the actual open file, never just the name supplied on the command line.
++static bool ring_file_matches(int fd) {
++#ifdef __APPLE__
++    const char * expected = std::getenv("RING_FILE_ID");
++    struct stat st;
++    if (!expected || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0222)) {
++        return false;
++    }
++    const auto id = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" +
++        std::to_string(st.st_size) + ":" + std::to_string(st.st_mtimespec.tv_sec) + ":" +
++        std::to_string(st.st_mtimespec.tv_nsec) + ":" + std::to_string(st.st_ctimespec.tv_sec) +
++        ":" + std::to_string(st.st_ctimespec.tv_nsec);
++    return id == expected;
++#else
++    GGML_UNUSED(fd);
++    return false;
++#endif
++}
++
++static void ggml_backend_rpc_buffer_set_tensor(ggml_backend_buffer_t, ggml_tensor *, const void *, size_t, size_t);
++
++static bool ring_load_gguf(ggml_tensor * tensor, int fd, uint64_t position) {
++    if (tensor->buffer->iface.set_tensor != ggml_backend_rpc_buffer_set_tensor) {
++        return false;
++    }
++    auto * ctx = (ggml_backend_rpc_buffer_context *) tensor->buffer->context;
++    const char * digest = std::getenv("RING_MODEL_SHA256");
++    if (!ctx->dispatcher->has_index() || tensor->buffer->usage != GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
++            !digest || std::strlen(digest) != 64) {
++        return false;
++    }
++    RPC_STATUS_ASSERT(ring_file_matches(fd));
++    auto request = std::make_shared<ring_load_req>();
++    request->lookup.tensor = serialize_tensor(tensor);
++    request->lookup.hash = position; // In this command, the exact offset in the verified file.
++    std::memcpy(request->digest, digest, sizeof(request->digest));
++    rpc_msg_set_tensor_hash_rsp response = {};
++    ctx->dispatcher->send(RPC_CMD_LOAD_GGUF, request, sizeof(*request), nullptr, 0, &response, sizeof(response));
++    RPC_STATUS_ASSERT(response.result);
++    return true;
++}
++
+ static bool rpc_use_hash_cache(const rpc_dispatcher & dispatcher, const ggml_tensor * tensor, size_t size) {
+-    return dispatcher.get_send_tensor_hash() && size > HASH_THRESHOLD && tensor->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
++    return tensor->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
++           (dispatcher.has_local_gguf() ? size == ggml_nbytes(tensor) :
++            dispatcher.get_send_tensor_hash() && size > HASH_THRESHOLD);
+ }
+
+@@ -1430,4 +1490,8 @@
+     rpc_server(std::vector<ggml_backend_t> all_backends, const char * cache_dir)
+         : backends(std::move(all_backends)), cache_dir(cache_dir) {
++        if (cache_dir && std::strncmp(cache_dir, "gguf:", 5) == 0) {
++            model_path = cache_dir + 5;
++            this->cache_dir = nullptr;
++        }
+         stored_graphs.resize(backends.size());
+         comm_states.resize(backends.size());
+@@ -1445,5 +1509,5 @@
+     bool set_tensor(socket_ptr sock, uint64_t input_size);
+     bool set_tensor_2d(const std::vector<uint8_t> & input);
+-    bool set_tensor_hash(const rpc_msg_set_tensor_hash_req & request, rpc_msg_set_tensor_hash_rsp & response);
++    bool set_tensor_hash(const rpc_msg_set_tensor_hash_req & request, rpc_msg_set_tensor_hash_rsp & response, const char * digest = nullptr);
+     bool get_tensor(const rpc_msg_get_tensor_req & request, std::vector<uint8_t> & response);
+     bool get_tensor_2d(const rpc_msg_get_tensor_2d_req & request, std::vector<uint8_t> & response);
+@@ -1500,4 +1564,7 @@
+     std::vector<ggml_backend_t> backends;
+     const char * cache_dir;
++    std::string model_path;
++    gguf_context_ptr model_index;
++    std::unique_ptr<FILE, decltype(&std::fclose)> model_stream{nullptr, &std::fclose};
+     std::unordered_set<ggml_backend_buffer_t> buffers;
+     // computed graphs cached per backend, keyed by uid
+@@ -1513,4 +1580,10 @@
+     response.patch = RPC_PROTO_PATCH_VERSION;
+     response.flags = cache_dir ? RPC_DISPATCHER_FLAGS_SEND_TENSOR_HASH : 0;
++    if (!model_path.empty()) {
++        response.flags = RPC_DISPATCHER_FLAGS_LOCAL_GGUF | RPC_DISPATCHER_FLAGS_SEND_TENSOR_HASH;
++        if (std::getenv("RING_MODEL_SHA256") && std::getenv("RING_FILE_ID")) {
++            response.flags |= RPC_DISPATCHER_FLAGS_INDEXED;
++        }
++    }
+     LOG_DBG("[%s] version: %d.%d.%d\n", __func__, response.major, response.minor, response.patch);
+ }
+@@ -1914,6 +1987,13 @@
+ }
+
+-bool rpc_server::set_tensor_hash(const rpc_msg_set_tensor_hash_req & request, rpc_msg_set_tensor_hash_rsp & response)
++bool rpc_server::set_tensor_hash(const rpc_msg_set_tensor_hash_req & request, rpc_msg_set_tensor_hash_rsp & response, const char * digest)
+ {
++    if (digest) {
++        const auto expected = std::getenv("RING_MODEL_SHA256");
++        if (model_path.empty() || !expected || std::strlen(expected) != 64 || std::memcmp(expected, digest, 64)) {
++            LOG_ERROR("Ring model identity mismatch\n");
++            return false;
++        }
++    }
+     sync_all_backends();
+     struct ggml_init_params params {
+@@ -1932,5 +2012,41 @@
+
+     std::vector<uint8_t> cached_file;
+-    if (!get_cached_file(request.hash, cached_file)) {
++    if (!model_path.empty()) {
++        // Only the operator chooses the file. Load metadata once and fetch ranges
++        // on demand for this worker's assignment. Never persist incoming bytes.
++        if (!model_index) {
++            model_stream.reset(std::fopen(model_path.c_str(), "rb"));
++            if (!model_stream) { return false; }
++            model_index.reset(gguf_init_from_file_ptr(model_stream.get(), {true, nullptr}));
++        }
++        if (!model_index || !model_stream || request.offset != 0 ||
++                !std::memchr(request.tensor.name, 0, sizeof(request.tensor.name))) {
++            return false;
++        }
++        const auto id = gguf_find_tensor(model_index.get(), request.tensor.name);
++        if (id < 0 || gguf_get_tensor_type(model_index.get(), id) != tensor->type ||
++                gguf_get_tensor_size(model_index.get(), id) != ggml_nbytes(tensor)) {
++            LOG_ERROR("GGUF incompatible tensor %s\n", request.tensor.name);
++            return false;
++        }
++        const size_t start = gguf_get_data_offset(model_index.get()) + gguf_get_tensor_offset(model_index.get(), id);
++        const size_t bytes = ggml_nbytes(tensor);
++        if (digest && (start != request.hash || !ring_file_matches(fileno(model_stream.get())))) {
++            LOG_ERROR("Ring model file changed or wrong tensor offset\n");
++            return false;
++        }
++        cached_file.resize(bytes);
++#ifdef _WIN32
++        if (_fseeki64(model_stream.get(), start, SEEK_SET) ||
++#else
++        if (fseeko(model_stream.get(), start, SEEK_SET) ||
++#endif
++                std::fread(cached_file.data(), 1, cached_file.size(), model_stream.get()) != cached_file.size() ||
++                (!digest && fnv_hash(cached_file.data(), cached_file.size()) != request.hash)) {
++            LOG_ERROR("GGUF content mismatch %s\n", request.tensor.name);
++            return false;
++        }
++        LOG_INFO("GGUF read %s %zu\n", request.tensor.name, cached_file.size());
++    } else if (!get_cached_file(request.hash, cached_file)) {
+         LOG_DBG2("[%s] tensor: %s, offset: %" PRIu64 ", hash: 0x%" PRIx64 ", cache miss\n",
+                 __func__, rpc_log_format_tensor(tensor).c_str(), request.offset, request.hash);
+@@ -2854,4 +2970,14 @@
+                 }
+                 if (!send_msg(sock, response.data(), response.size())) {
++                    return;
++                }
++                break;
++            }
++            case RPC_CMD_LOAD_GGUF: {
++                ring_load_req request;
++                rpc_msg_set_tensor_hash_rsp response = {};
++                if (!recv_msg(sock, &request, sizeof(request)) ||
++                    !server.set_tensor_hash(request.lookup, response, request.digest) ||
++                    !send_msg(sock, &response, sizeof(response))) {
+                     return;
+                 }
+@@ -3332,4 +3458,7 @@
+
+ static void * ggml_backend_rpc_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (std::strcmp(name, "ring_load_gguf") == 0) {
++        return (void *)ring_load_gguf;
++    }
+     if (std::strcmp(name, "ggml_backend_rpc_add_server") == 0) {
+         return (void *)ggml_backend_rpc_add_server;

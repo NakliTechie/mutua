@@ -1,96 +1,89 @@
 <h1 align="center">Mutua</h1>
 
-**Run a model on your Mac using spare memory on a trusted second Mac.**
-Python 3.11 or later. No account or telemetry. The inference engine runs separately.
+**Run a model across two Macs and let the second Mac reclaim its memory.**
+Apple Silicon, macOS 26 or later and Python 3.11 or later. No account or telemetry.
 
 ## Install
 
-| Platform | Command |
+| Platform | Installation |
 |---|---|
-| macOS | `python3 -m pip install .` |
+| Apple Silicon | Extract the macOS arm64 bundle and open a terminal in its directory. |
+| Python library | From this source checkout, run `python3 -m pip install .`. |
 
-From this checkout, try a placement without installing or loading a model.
+Try the planner without a model or a second computer.
 
 ```sh
-python3 -m mutua plan example.json
+bin/mutua plan example.json
 ```
 
-## Results
+From a source checkout, use `python3 -m mutua plan example.json`.
+The example assigns 26 of 40 shares to the lender. Shares are proportions.
+The inference engine rounds them to whole layers.
 
-I ran a 29.54 GB Qwen3-14B model from a 24 GiB laptop over gigabit Ethernet.
-I expanded 4-bit weights to BF16 to test capacity. The original fits on the laptop.
-I withdrew the worker after four chunks and offered it again after ten seconds.
-The chart shows seconds until the laptop returned the replayed answer.
-
-```text
-Studio share       Reload time            Total wait
-26 of 40           ███████████████  226 s      263 s
-39 of 40           ████████████████████ 298 s  330 s
-26 of 40, repeat   ████████████████ 240 s      304 s
-```
-
-The worker was gone within one second in each check. Each replay matched three
-uninterrupted answers to the same single question at a 256-token limit.
-The split uses relative weights. The trials test recovery, not model quality or speed.
+Follow [the two-Mac guide](TWO-MACS.md) for pairing, model verification,
+lending, inference and recovery. The bundle includes the native programs.
+For a source build see [Build](BUILD.md). The Python package alone runs
+the planner and supervisor and needs the native programs for inference.
 
 ## Why
 
-If your model fits, you can keep the whole request on your own machine.
-When it exceeds your budget, Mutua estimates the smallest share to borrow,
-checks memory and link costs and chooses one eligible lender.
-You supply trusted workers, model measurements and a budget.
+You can run a model larger than the memory budget on your laptop.
+Keep one complete read-only model file on each Mac. Verify it once on each SSD.
+When a lender is idle, load its assigned weights there. Your laptop keeps the
+request and saves checkpoints. A lender can leave when its owner returns.
 
-## Lend a worker
+## Results
 
-Start an enrolled, authenticated worker through Mutua on the lending Mac.
-Replace the example worker command with your own foreground command and arguments.
+I interrupted one 256-token answer at token 192 on a 24 GB laptop and a 256 GB
+desktop over gigabit Ethernet. I used a 29.54 GB Qwen3-14B file expanded from
+4-bit weights to BF16 to test capacity. The original fits on the laptop.
 
-```sh
-mutua lend --idle 60 --cooldown 15 --pause ./pause -- my-worker
+```text
+Seconds from unpause to restored conversation state
+Normal A     █████████████████████  5.18
+Normal B     ██████████████████     4.39
+Diagnostic   ████████████████████   4.91
 ```
 
-The worker starts when macOS reports enough idle time and normal memory pressure.
-Input, memory pressure, an unreadable sensor or a pause file closes its process group.
-Create the pause file to reclaim the loan. Remove it to allow another loan.
-Only run a dedicated foreground worker whose children stay in its process group.
-
-## Run a request
-
-Use `choose` with a fresh list of eligible offers. Report budgets in MiB,
-link throughput in bytes per second and round-trip delay in milliseconds.
-Set the traffic estimate using measurements for the model and split direction.
-The estimate includes a cold weight transfer unless you pass `cold=False`.
-Layer shares are approximate. Set aside space for the cache and temporary buffers.
-
-Use `recover` for pure inference. The attempt must raise `Withdrawn` when it loses
-the worker. Mutua chooses again, waiting up to the configured placement budget,
-and replays the request from the start. Never retry tool actions or external writes.
-
-The optional `mutua.ring.Ring` adapter controls a dedicated Emergic node
-with an enrolled, pinned worker. Use a separate port, client certificate and
-verifying TLS context. The peer must have permission to handle the request.
-The caller supplies the coordinator command without the ring flag.
-See [the example](borrow.py). Use one caller at a time per coordinator.
-Mutua buffers text until the server finishes. It cannot migrate a partial decoder state.
+The two normal runs returned the complete answer after 9.20 and 8.30 seconds.
+I saw the next token after 5.00 seconds in a separate streaming diagnostic.
+All three answers matched the uninterrupted control. The clock starts after
+a ten-second hold. I measured the earlier paired prototype with warm file
+caches. The alpha buffers the answer and uses a new standalone coordinator.
+I also ran the standalone archive on two Macs. The interrupted answer matched
+the control after restoring 232 positions and decoding 64 remaining tokens.
+See [the standalone log](results/standalone.txt),
+[recorded events](results/recovery.csv) and [how to repeat the check](TWO-MACS.md).
 
 ## Commands
 
-```sh
-mutua plan example.json     # Print a placement without running inference
-mutua lend --help           # Configure owner withdrawal and worker supervision
-python3 borrow.py --help    # Ask through an enrolled coordinator
-```
+| Command | What it does |
+|---|---|
+| `mutua plan example.json` | Estimate whether a local or split run fits. |
+| `mutua-ring --data-dir DIR pair` | Create private credentials for two Macs. |
+| `mutua-ring --data-dir DIR index --help` | Verify a model against a trusted digest. |
+| `mutua lend --help` | Supervise a foreground worker with owner priority. |
+| `mutua ask --help` | Read one text question from standard input and return the answer. |
+
+## Limits
+
+Use a trusted network and dedicated single-user machines. You supply the model,
+connection details and memory budgets. The alpha has one active text request,
+one lender and an 8,192-token context. Checkpoints live only for that request.
+The lender may withdraw at any time. Recovery requires an eligible placement
+before the wait budget expires. Never replay external actions.
+
+The [checkpoint API](CHECKPOINTS.md) restores saved state. The lower-level
+`recover` API retries buffered inference from the beginning.
 
 ## Verify it yourself
 
 ```sh
 python3 -m unittest discover -s tests
+cargo test --manifest-path runtime/Cargo.toml --locked
 ```
-
-The tests cover admission, network limits, worker shutdown, stream interruption and retry.
-The planner and tests require no model. A real loan needs two trusted machines,
-the Ring binaries and matching builds of llama.cpp with Metal and RPC enabled.
 
 ## Licence
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). The [llama.cpp patch](runtime/llama-gguf.patch)
+uses the [upstream MIT licence](runtime/llama-gguf.LICENSE).

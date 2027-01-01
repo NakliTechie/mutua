@@ -8,3 +8,6 @@ build/
 *.key
 *.pem
 .env*
+/runtime/target
+peer.pin
+ring-model.json

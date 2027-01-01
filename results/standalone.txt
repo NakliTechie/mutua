@@ -1,0 +1,24 @@
+start False
+selected 26 of 40 lender shares
+ready
+decoded 192 cached 0 prefill 41
+saved 232 positions 38015604 bytes
+decoded 64 cached 232 prefill 1
+answer 1371 4646ec54bf500c49ab744031b29837c564e14f9b7f48940e0e54136ce838e371
+start True
+selected 26 of 40 lender shares
+ready
+decoded 192 cached 0 prefill 41
+saved 232 positions 38015604 bytes
+withdraw
+withdrawn
+release seen released
+unpause
+ack
+selected 26 of 40 lender shares
+ready
+restored 232 positions at output token 192
+decoded 64 cached 232 prefill 1
+answer 1371 4646ec54bf500c49ab744031b29837c564e14f9b7f48940e0e54136ce838e371
+withdrawing
+reads 891
