@@ -168,23 +168,20 @@ class Ring:
                 if 400 <= response.status < 500:
                     raise ValueError(f"Request refused ({response.status})")
                 if response.status != 200:
-                    raise http.client.HTTPException(str(response.status))
+                    raise RuntimeError(f"Inference service returned {response.status}")
                 return buffered(response, on_progress)
-            except (OSError, EOFError, http.client.HTTPException, RuntimeError) as exc:
+            except (ConnectionError, EOFError, http.client.IncompleteRead,
+                    ssl.SSLEOFError, TimeoutError) as exc:
                 if callback_failed or plan.lender is None:
                     raise
                 exited = self.child.poll()
-                broken = isinstance(exc, (EOFError, ConnectionError, http.client.IncompleteRead,
-                                          ssl.SSLEOFError))
-                if exited not in (None, 75) and self.peers[plan.lender].reachable():
-                    self.close()
-                    raise
-                if not broken and exited is None and self.peers[plan.lender].reachable():
-                    if isinstance(exc, (TimeoutError, http.client.HTTPException)):
-                        self.close()
-                    raise
-                self.report("withdrawn")
                 self.close()
+                # An explicit retry exit or a missing peer explains the loss.
+                # With a live peer, replay only a torn stream from a live node.
+                if exited != 75 and (exited is not None or isinstance(exc, TimeoutError)):
+                    if self.peers[plan.lender].reachable():
+                        raise
+                self.report("withdrawn")
                 raise Withdrawn("Lender reclaimed memory") from exc
             finally:
                 conn.close()

@@ -243,7 +243,9 @@ class RecoveryChecks(unittest.TestCase):
              patch("mutua.lender._signal_group", side_effect=[None, None, ProcessLookupError()]) as probe:
             child = Mock(pid=987654)
             stop_group(child, grace=0)
-            probe.assert_called_with(987654, 0)
+            import signal
+            self.assertEqual([c.args for c in probe.call_args_list],
+                             [(987654, signal.SIGTERM), (987654, signal.SIGKILL), (987654, 0)])
             child.poll.assert_called_once()
             child.wait.assert_called_once_with(timeout=5)
 
@@ -273,3 +275,39 @@ class RecoveryChecks(unittest.TestCase):
             buffered([b'data: invalid\n'], lambda _: None)
         with self.assertRaises(EOFError):
             buffered([b'data: {"value":"\xe2'], lambda _: None)
+
+    # 1 January fourth review. Never reclassify a server error as a lost stream.
+    def test_inference_error_with_peer_loss(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start, adapter.close, adapter.child = Mock(), Mock(), Mock()
+        adapter.child.poll.return_value = 2
+        adapter.peers["a"].reachable.return_value = False
+        with patch("http.client.HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.__iter__.return_value = [b'data: {"error":"bad inference"}\n']
+            with self.assertRaisesRegex(RuntimeError, "Inference error"):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [])
+            http.assert_called_once()
+
+    def test_transport_loss_selects_second_peer(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start, adapter.close, adapter.child = Mock(), Mock(), Mock()
+        adapter.child.poll.return_value = 2
+        adapter.peers["a"].reachable.return_value = False
+        adapter.peers["b"] = Mock()
+        offers = [Placement(name, 1, 10, 0, 0) for name in ("a", "b")]
+        with patch("http.client.HTTPSConnection") as http:
+            conn = http.return_value
+            conn.request.side_effect = [ConnectionResetError(), None]
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.__iter__.return_value = [
+                b'data: {"choices":[{"delta":{"content":"new"},"finish_reason":"stop"}]}',
+                b'data: [DONE]']
+            self.assertEqual(adapter.ask(Mock(side_effect=offers), [], retries=1), "new")
+            self.assertEqual([c.args[0] for c in adapter.start.call_args_list], offers)
+            self.assertEqual(conn.request.call_count, 2)
+            adapter.close.assert_called_once()
