@@ -183,6 +183,12 @@ class Ring:
                         raise
                 self.report("withdrawn")
                 raise Withdrawn("Lender reclaimed memory") from exc
+            except (RuntimeError, http.client.HTTPException, OSError):
+                # The client talks only to loopback. Fail closed on server
+                # rejections, TLS validation failures and protocol errors.
+                if not callback_failed:
+                    self.close()
+                raise
             finally:
                 conn.close()
 

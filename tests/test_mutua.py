@@ -311,3 +311,15 @@ class RecoveryChecks(unittest.TestCase):
             self.assertEqual([c.args[0] for c in adapter.start.call_args_list], offers)
             self.assertEqual(conn.request.call_count, 2)
             adapter.close.assert_called_once()
+
+    # 1 January fifth review. HTTP refusals stop the node without replay.
+    def test_server_unavailable(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start, adapter.close, adapter.child = Mock(), Mock(), Mock()
+        with patch("http.client.HTTPSConnection") as http:
+            http.return_value.getresponse.return_value.status = 503
+            with self.assertRaisesRegex(RuntimeError, "503"):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [])
+            http.assert_called_once()
+            adapter.close.assert_called_once()
