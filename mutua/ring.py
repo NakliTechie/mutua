@@ -176,7 +176,7 @@ class Ring:
                 exited = self.child.poll()
                 broken = isinstance(exc, (EOFError, ConnectionError, http.client.IncompleteRead,
                                           ssl.SSLEOFError))
-                if exited not in (None, 75):
+                if exited not in (None, 75) and self.peers[plan.lender].reachable():
                     self.close()
                     raise
                 if not broken and exited is None and self.peers[plan.lender].reachable():

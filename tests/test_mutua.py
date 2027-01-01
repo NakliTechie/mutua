@@ -226,7 +226,7 @@ class RecoveryChecks(unittest.TestCase):
     def test_crash_is_not_reclaim(self):
         from mutua import Placement
         adapter = self.adapter()
-        adapter.start = adapter.close = Mock()
+        adapter.start, adapter.close = Mock(), Mock()
         adapter.child = Mock()
         adapter.child.poll.return_value = 2
         adapter.peers["a"].reachable.return_value = True
@@ -235,12 +235,17 @@ class RecoveryChecks(unittest.TestCase):
             with self.assertRaises(ConnectionResetError):
                 adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [])
             http.assert_called_once()
+            adapter.close.assert_called_once()
 
     def test_final_group_check(self):
         from mutua.lender import stop_group
         with patch("mutua.lender.monotonic", side_effect=[0, 0, 0, 5]), \
-             patch("mutua.lender._signal_group", side_effect=[None, None, ProcessLookupError()]):
-            stop_group(Mock(pid=987654), grace=0)
+             patch("mutua.lender._signal_group", side_effect=[None, None, ProcessLookupError()]) as probe:
+            child = Mock(pid=987654)
+            stop_group(child, grace=0)
+            probe.assert_called_with(987654, 0)
+            child.poll.assert_called_once()
+            child.wait.assert_called_once_with(timeout=5)
 
     def test_exact_deadline(self):
         with patch("mutua.monotonic", side_effect=[0, 1]), self.assertRaises(Unavailable):
@@ -249,3 +254,22 @@ class RecoveryChecks(unittest.TestCase):
     def test_torn_event(self):
         with self.assertRaises(EOFError):
             buffered([b'data: {"choices": ['], lambda _: None)
+
+    # 1 January third review. Peer withdrawal can coincide with a node failure.
+    def test_peer_lost_with_node(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start, adapter.close, adapter.child = Mock(), Mock(), Mock()
+        adapter.child.poll.return_value = 2
+        adapter.peers["a"].reachable.return_value = False
+        with patch("http.client.HTTPSConnection") as http:
+            http.return_value.request.side_effect = ConnectionResetError()
+            with self.assertRaises(Withdrawn):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [], retries=0)
+            adapter.close.assert_called_once()
+
+    def test_bad_complete_event(self):
+        with self.assertRaises(json.JSONDecodeError):
+            buffered([b'data: invalid\n'], lambda _: None)
+        with self.assertRaises(EOFError):
+            buffered([b'data: {"value":"\xe2'], lambda _: None)
