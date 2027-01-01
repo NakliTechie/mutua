@@ -15,6 +15,24 @@ From this checkout, try a placement without installing or loading a model.
 python3 -m mutua plan example.json
 ```
 
+## Results
+
+I ran a 29.54 GB Qwen3-14B model from a 24 GiB laptop over gigabit Ethernet.
+I expanded 4-bit weights to BF16 to test capacity. The original fits on the laptop.
+I withdrew the worker after four chunks and offered it again after ten seconds.
+The chart shows seconds until the laptop returned the replayed answer.
+
+```text
+Studio share       Reload time            Total wait
+26 of 40           ███████████████  226 s      263 s
+39 of 40           ████████████████████ 298 s  330 s
+26 of 40, repeat   ████████████████ 240 s      304 s
+```
+
+The worker was gone within one second in each check. Each replay matched three
+uninterrupted answers to the same single question at a 256-token limit.
+The split uses relative weights. The trials test recovery, not model quality or speed.
+
 ## Why
 
 If your model fits, you can keep the whole request on your own machine.

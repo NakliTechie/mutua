@@ -4,3 +4,7 @@ dist/
 build/
 
 /plan
+/marketing
+*.key
+*.pem
+.env*
