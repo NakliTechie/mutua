@@ -77,7 +77,7 @@ class Tests(unittest.TestCase):
 
     # 1 January 2027. A manual pause can overlap healthy time only.
     def test_pause_cooldown(self):
-        def starts(overlap, paused, unhealthy=None):
+        def starts(overlap, paused, unhealthy=None, pause_at=None):
             stop = threading.Event()
             clock = 0
             history = []
@@ -87,6 +87,8 @@ class Tests(unittest.TestCase):
                 if clock > 14:
                     stop.set()
             def sample():
+                if clock == pause_at:
+                    paused.add(clock)
                 if clock == unhealthy:
                     raise OSError("sensor unavailable")
                 return 100
@@ -109,6 +111,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(starts(True, range(0, 20)), [])
         # Outside a manual pause, sensor recovery keeps its original deadline.
         self.assertEqual(starts(True, [], 2), starts(False, [], 2))
+        # A pause arriving mid-sample must preserve an existing healthy interval.
+        self.assertEqual(starts(True, {1, 2}, pause_at=5), [0, 7])
+        self.assertEqual(starts(True, range(1, 5), 0), [6])
 
     def test_pause_during_sample(self):
         stop = threading.Event()

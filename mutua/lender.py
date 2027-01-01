@@ -65,39 +65,43 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
         raise ValueError("Overlapping cooldown requires a pause file")
     marker = Path(pause) if pause else None
     child = None
-    # None means a fresh healthy interval must start before the next loan.
+    healthy_since = None
     eligible_at = 0
     try:
         while not stop.is_set():
             paused = False
             try:
                 paused = bool(marker and marker.exists())
-                if paused and cooldown_during_pause and eligible_at == 0:
-                    eligible_at = None
                 # Revoke immediately. Only sample under pause once the worker is gone.
                 monitor = cooldown_during_pause and child is None
                 allowed = (not paused or monitor) and sample() >= idle
                 if allowed and not paused and marker and marker.exists():
                     # The owner may pause while the sensors are being read.
                     paused = True
-                    allowed = False
+                    allowed = monitor
             except (OSError, ValueError, sp.SubprocessError):
                 allowed = False
             if stop.is_set():
                 break
             if child and child.poll() is not None:
                 raise ChildProcessError(f"worker exited {child.returncode}")
+            now = monotonic()
             if not allowed:
-                eligible_at = None if paused and cooldown_during_pause else monotonic() + cooldown
+                healthy_since = None
+                eligible_at = None if paused and cooldown_during_pause else now + cooldown
                 if child:
                     stop_group(child)
                     child = None
                     notify("withdrawing")
                     notify("released")
             elif child is None:
-                if eligible_at is None:
-                    eligible_at = monotonic() + cooldown
-                if not paused and monotonic() >= eligible_at:
+                # Ordinary recovery counts from the last failed poll. A manual
+                # pause can credit only observed healthy time without a worker.
+                if healthy_since is None:
+                    healthy_since = now
+                if paused or eligible_at is None:
+                    eligible_at = healthy_since + cooldown
+                if not paused and now >= eligible_at:
                     child = sp.Popen(command, start_new_session=True, stdin=sp.DEVNULL)
                     notify(f"started {child.pid}")
             stop.wait(poll)

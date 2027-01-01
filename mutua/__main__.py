@@ -33,7 +33,7 @@ def main():
     lend.add_argument("--cooldown", type=float, default=15)
     lend.add_argument("--poll", type=float, default=1)
     lend.add_argument("--pause")
-    lend.add_argument("--cooldown-during-pause", action="store_true",
+    lend.add_argument("--overlap-cooldown", action="store_true",
                       help="Count healthy idle time during a manual pause toward cooldown")
     lend.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -53,10 +53,10 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("Specify a worker after --")
-    if args.cooldown_during_pause and not args.pause:
-        parser.error("--cooldown-during-pause requires --pause")
+    if args.overlap_cooldown and not args.pause:
+        parser.error("--overlap-cooldown requires --pause")
     serve(command, stop, idle=args.idle, cooldown=args.cooldown, poll=args.poll,
-          pause=args.pause, cooldown_during_pause=args.cooldown_during_pause,
+          pause=args.pause, cooldown_during_pause=args.overlap_cooldown,
           notify=lambda line: print(line, flush=True))
 
 

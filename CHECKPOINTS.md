@@ -38,7 +38,7 @@ counts indicate whether the backend reused the state.
 
 By default the lender resets its cooldown on each paused poll. To count
 healthy idle time while the owner holds a pause, start the lender with
-`mutua lend --pause ./pause --cooldown 15 --cooldown-during-pause -- my-worker`.
+`mutua lend --pause ./pause --cooldown 15 --overlap-cooldown -- my-worker`.
 The lender stops the worker before sampling during a pause. It never starts
 one while it observes the pause file. Owner activity, memory pressure or a
 failed sample resets the interval. Once the pause ends, the worker can start
