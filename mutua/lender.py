@@ -69,6 +69,7 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
     eligible_at = 0
     try:
         while not stop.is_set():
+            paused = False
             try:
                 paused = bool(marker and marker.exists())
                 if paused and cooldown_during_pause and eligible_at == 0:
@@ -78,6 +79,7 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
                 allowed = (not paused or monitor) and sample() >= idle
                 if allowed and not paused and marker and marker.exists():
                     # The owner may pause while the sensors are being read.
+                    paused = True
                     allowed = False
             except (OSError, ValueError, sp.SubprocessError):
                 allowed = False
@@ -86,7 +88,7 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
             if child and child.poll() is not None:
                 raise ChildProcessError(f"worker exited {child.returncode}")
             if not allowed:
-                eligible_at = None if cooldown_during_pause else monotonic() + cooldown
+                eligible_at = None if paused and cooldown_during_pause else monotonic() + cooldown
                 if child:
                     stop_group(child)
                     child = None

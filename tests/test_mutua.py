@@ -107,6 +107,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(starts(True, range(1, 3)), [0, 7])
         self.assertEqual(starts(True, range(0, 2)), [5])
         self.assertEqual(starts(True, range(0, 20)), [])
+        # Outside a manual pause, sensor recovery keeps its original deadline.
+        self.assertEqual(starts(True, [], 2), starts(False, [], 2))
 
     def test_pause_during_sample(self):
         stop = threading.Event()
