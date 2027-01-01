@@ -42,6 +42,12 @@ def stop_group(child, grace=3):
             _signal_group(child.pid, 0)
             Event().wait(0.05)
         _signal_group(child.pid, signal.SIGKILL)
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            child.poll()
+            _signal_group(child.pid, 0)
+            Event().wait(.05)
+        raise TimeoutError("Worker group has not exited")
     except ProcessLookupError:
         pass
     child.wait(timeout=5)
@@ -61,14 +67,16 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
                 allowed = not (pause and Path(pause).exists()) and sample() >= idle
             except (OSError, ValueError, sp.SubprocessError):
                 allowed = False
+            if stop.is_set():
+                break
             if child and child.poll() is not None:
                 raise ChildProcessError(f"worker exited {child.returncode}")
             if not allowed:
                 eligible_at = monotonic() + cooldown
                 if child:
-                    notify("withdrawing")
                     stop_group(child)
                     child = None
+                    notify("withdrawing")
                     notify("released")
             elif child is None and monotonic() >= eligible_at:
                 child = sp.Popen(command, start_new_session=True, stdin=sp.DEVNULL)

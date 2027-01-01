@@ -129,3 +129,94 @@ class RecoveryChecks(unittest.TestCase):
                                 input="{", capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertNotIn("Traceback", result.stderr)
+
+    # 1 January withdrawal review. The worker must yield even during a slow sample.
+    def test_cancel_during_sample(self):
+        stop = threading.Event()
+        def sample():
+            stop.set()
+            return 100
+        with patch("subprocess.Popen") as spawn, patch("mutua.lender.stop_group"):
+            serve(["worker"], stop, sample=sample, notify=lambda _: None)
+            spawn.assert_not_called()
+
+    def test_release_before_notification(self):
+        stop = threading.Event()
+        order = []
+        def notify(text):
+            if text == "withdrawing":
+                order.append("notice")
+                stop.set()
+        with patch("subprocess.Popen") as spawn, patch("mutua.lender.stop_group", side_effect=lambda _: order.append("stop")):
+            spawn.return_value.poll.return_value = None
+            serve(["worker"], stop, sample=Mock(side_effect=[70, 0]), poll=.001, notify=notify)
+        self.assertEqual(order, ["stop", "notice"])
+
+    def test_exit75_before_ready(self):
+        from mutua import Placement
+        with self.adapter() as adapter, patch("subprocess.Popen") as spawn, patch("mutua.ring.stop_group"):
+            adapter.port = 0
+            adapter.peers["a"].address = "example.test:1"
+            adapter.peers["a"].pin = "0" * 64
+            spawn.return_value.poll.return_value = 75
+            with self.assertRaises(Withdrawn):
+                adapter.start(Placement("a", 1, 10, 0, 0))
+
+    def test_callback_not_a_lost_connection(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start = adapter.close = Mock()
+        adapter.child = Mock()
+        with patch("http.client.HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.__iter__.return_value = [b'data: {"choices":[{"delta":{"content":"a"}}]}']
+            with self.assertRaisesRegex(ConnectionError, "UI gone"):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [],
+                            progress=Mock(side_effect=ConnectionError("UI gone")))
+            http.assert_called_once()
+
+    def test_expired_replacement(self):
+        with patch("mutua.monotonic", side_effect=[0, .1, 2]), patch("mutua.sleep"):
+            with self.assertRaises(Unavailable):
+                recover(Mock(side_effect=[Unavailable(), "late"]), lambda x: x, wait_seconds=1)
+
+    def test_reject_tool_stream_even_on_disconnect(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start = adapter.close = Mock()
+        adapter.child = Mock()
+        adapter.peers["a"].reachable.return_value = False
+        with patch("http.client.HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.__iter__.return_value = [b'data: {"choices":[{"delta":{"tool_calls":[1]}}]}']
+            with self.assertRaises(ValueError):
+                adapter.ask(lambda: Placement("a", 1, 10, 0, 0), [])
+            http.assert_called_once()
+
+    def test_group_empty_after_kill(self):
+        from mutua.lender import stop_group
+        child = Mock(pid=987654)
+        with patch("mutua.lender._signal_group", side_effect=[None, None, None, ProcessLookupError()]) as signal:
+            stop_group(child, grace=0)
+        self.assertEqual(signal.call_count, 4)
+
+    def test_cli_stop_flag(self):
+        from mutua.__main__ import Shutdown
+        flag = Shutdown()
+        self.assertFalse(flag.is_set())
+        flag.request(15, None)
+        self.assertTrue(flag.is_set())
+        flag.wait(1)
+
+    def test_wildcard_listener(self):
+        from mutua import Placement
+        import socket
+        with socket.socket() as listener, self.adapter() as adapter:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("", 0))
+            listener.listen()
+            adapter.port = listener.getsockname()[1]
+            with self.assertRaisesRegex(RuntimeError, "port"):
+                adapter.start(Placement(None, 0, 0, 0, 0))

@@ -89,6 +89,11 @@ class Ring:
             return
         self.close()
         root = Path(self.directory.name)
+        if self.port:
+            with socket.socket() as check:
+                check.settimeout(1)
+                if check.connect_ex(("127.0.0.1", self.port)) == 0:
+                    raise RuntimeError("Coordinator port already in use")
         try:
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -125,8 +130,9 @@ class Ring:
                 sleep(0.25)
             raise TimeoutError("Coordinator startup exceeded budget")
         except (RuntimeError, TimeoutError) as exc:
+            exited = self.child.poll()
             self.close()
-            if plan.lender is not None and not peer.reachable():
+            if plan.lender is not None and (exited == 75 or not peer.reachable()):
                 raise Withdrawn("Worker left during startup") from exc
             raise
 
@@ -139,21 +145,35 @@ class Ring:
 
         def attempt(plan):
             self.start(plan)
+            callback_failed = False
+
+            def on_progress(count):
+                nonlocal callback_failed
+                try:
+                    progress(count)
+                except Exception:
+                    callback_failed = True
+                    raise
+
             conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.tls,
                                                timeout=self.request_timeout)
             try:
                 conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
                 response = conn.getresponse()
+                if 400 <= response.status < 500:
+                    raise ValueError(f"Request refused ({response.status})")
                 if response.status != 200:
                     raise http.client.HTTPException(str(response.status))
-                return buffered(response, progress)
-            except (OSError, EOFError, http.client.HTTPException, RuntimeError, ValueError) as exc:
-                if plan.lender is None:
+                return buffered(response, on_progress)
+            except (OSError, EOFError, http.client.HTTPException, RuntimeError) as exc:
+                if callback_failed or plan.lender is None:
                     raise
                 exited = self.child.poll()
                 broken = isinstance(exc, (EOFError, ConnectionError, http.client.IncompleteRead,
                                           ssl.SSLEOFError))
-                if not broken and exited != 75 and self.peers[plan.lender].reachable():
+                if not broken and exited is None and self.peers[plan.lender].reachable():
+                    if isinstance(exc, (TimeoutError, http.client.HTTPException)):
+                        self.close()
                     raise
                 self.report("withdrawn")
                 self.close()

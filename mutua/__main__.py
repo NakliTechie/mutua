@@ -2,9 +2,25 @@ import argparse
 import json
 import signal
 from dataclasses import asdict
-from threading import Event
+from time import monotonic, sleep
 from . import Model, Offer, choose, Unavailable
 from .lender import serve
+
+
+class Shutdown:
+    """Signal callbacks must not acquire the main thread's own locks."""
+    requested = False
+
+    def request(self, *_):
+        self.requested = True
+
+    def is_set(self):
+        return self.requested
+
+    def wait(self, seconds):
+        deadline = monotonic() + seconds
+        while not self.requested and (remaining := deadline - monotonic()) > 0:
+            sleep(min(.1, remaining))
 
 
 def main():
@@ -28,9 +44,9 @@ def main():
             parser.error(str(e))
         print(json.dumps(asdict(result)))
         return
-    stop = Event()
+    stop = Shutdown()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda *_: stop.set())
+        signal.signal(sig, stop.request)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("Specify a worker after --")
