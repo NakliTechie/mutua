@@ -33,3 +33,14 @@ Use plain text and greedy decoding only. Tool calls, sampled decoding and
 parallel requests on the same node are unsupported. Check the model's context
 and disk capacity before using long prompts. The reported cached and prefill
 counts indicate whether the backend reused the state.
+
+## Returning after a manual pause
+
+By default the lender resets its cooldown on each paused poll. To count
+healthy idle time while the owner holds a pause, start the lender with
+`mutua lend --pause ./pause --cooldown 15 --cooldown-during-pause -- my-worker`.
+The lender stops the worker before sampling during a pause. It never starts
+one while it observes the pause file. Owner activity, memory pressure or a
+failed sample resets the interval. Once the pause ends, the worker can start
+on the next healthy poll if the full cooldown has elapsed. Otherwise it waits
+for the remaining time. The borrower still checks availability separately.

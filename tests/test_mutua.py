@@ -75,6 +75,48 @@ class Tests(unittest.TestCase):
             self.assertLess(idle_seconds(), 0)
             self.assertLess(idle_seconds(), 0)
 
+    # 1 January 2027. A manual pause can overlap healthy time only.
+    def test_pause_cooldown(self):
+        def starts(overlap, paused, unhealthy=None):
+            stop = threading.Event()
+            clock = 0
+            history = []
+            def tick(_):
+                nonlocal clock
+                clock += 1
+                if clock > 14:
+                    stop.set()
+            def sample():
+                if clock == unhealthy:
+                    raise OSError("sensor unavailable")
+                return 100
+            def notify(line):
+                if line.startswith("started"):
+                    history.append(clock)
+            with patch("mutua.lender.monotonic", lambda: clock), patch.object(stop, "wait", tick), \
+                    patch("pathlib.Path.exists", lambda _: clock in paused), \
+                    patch("subprocess.Popen") as spawn, patch("mutua.lender.stop_group"):
+                spawn.return_value.poll.return_value = None
+                serve(["worker"], stop, pause="pause", cooldown=5, poll=1,
+                      sample=sample, notify=notify, cooldown_during_pause=overlap)
+            return history
+
+        self.assertEqual(starts(False, range(1, 9)), [0, 13])
+        self.assertEqual(starts(True, range(1, 9)), [0, 9])
+        self.assertEqual(starts(True, range(1, 9), 7), [0, 13])
+        self.assertEqual(starts(True, range(1, 3)), [0, 7])
+        self.assertEqual(starts(True, range(0, 2)), [5])
+        self.assertEqual(starts(True, range(0, 20)), [])
+
+    def test_pause_during_sample(self):
+        stop = threading.Event()
+        with patch("pathlib.Path.exists", side_effect=[False, True]), \
+                patch.object(stop, "wait", lambda _: stop.set()), patch("subprocess.Popen") as spawn:
+            serve(["worker"], stop, pause="pause", sample=lambda: 100, cooldown_during_pause=True)
+            spawn.assert_not_called()
+        with self.assertRaises(ValueError):
+            serve(["worker"], stop, cooldown_during_pause=True)
+
     def test_real_worker_return(self):
         stop = threading.Event()
         events = []

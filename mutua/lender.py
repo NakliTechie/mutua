@@ -56,17 +56,29 @@ def stop_group(child, grace=3):
 
 
 def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
-          sample=idle_seconds, notify=print):
+          sample=idle_seconds, notify=print, cooldown_during_pause=False):
     """Supervise one worker. A missing sensor or memory pressure revokes the loan."""
     if (not command or not all(isfinite(x) and x >= 0 for x in (idle, cooldown, poll))
             or poll == 0):
         raise ValueError("Invalid worker or timing")
+    if cooldown_during_pause and not pause:
+        raise ValueError("Overlapping cooldown requires a pause file")
+    marker = Path(pause) if pause else None
     child = None
+    # None means a fresh healthy interval must start before the next loan.
     eligible_at = 0
     try:
         while not stop.is_set():
             try:
-                allowed = not (pause and Path(pause).exists()) and sample() >= idle
+                paused = bool(marker and marker.exists())
+                if paused and cooldown_during_pause and eligible_at == 0:
+                    eligible_at = None
+                # Revoke immediately. Only sample under pause once the worker is gone.
+                monitor = cooldown_during_pause and child is None
+                allowed = (not paused or monitor) and sample() >= idle
+                if allowed and not paused and marker and marker.exists():
+                    # The owner may pause while the sensors are being read.
+                    allowed = False
             except (OSError, ValueError, sp.SubprocessError):
                 allowed = False
             if stop.is_set():
@@ -74,15 +86,18 @@ def serve(command, stop: Event, *, idle=60, cooldown=15, poll=1, pause=None,
             if child and child.poll() is not None:
                 raise ChildProcessError(f"worker exited {child.returncode}")
             if not allowed:
-                eligible_at = monotonic() + cooldown
+                eligible_at = None if cooldown_during_pause else monotonic() + cooldown
                 if child:
                     stop_group(child)
                     child = None
                     notify("withdrawing")
                     notify("released")
-            elif child is None and monotonic() >= eligible_at:
-                child = sp.Popen(command, start_new_session=True, stdin=sp.DEVNULL)
-                notify(f"started {child.pid}")
+            elif child is None:
+                if eligible_at is None:
+                    eligible_at = monotonic() + cooldown
+                if not paused and monotonic() >= eligible_at:
+                    child = sp.Popen(command, start_new_session=True, stdin=sp.DEVNULL)
+                    notify(f"started {child.pid}")
             stop.wait(poll)
     finally:
         if child:
