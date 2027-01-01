@@ -1,0 +1,7 @@
+{
+  "model": {"layers":40,"weights_mib":28175,"overhead_mib":2048,"bytes_per_token":48000,"round_trips_per_token":1},
+  "local_mib": 12288,
+  "offers": [{"name":"desktop", "available_mib":32768, "bytes_per_second":100000000,"rtt_ms":0.5}],
+  "tokens": 1000,
+  "max_transfer_seconds": 300
+}

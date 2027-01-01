@@ -1,0 +1,131 @@
+import json
+import os
+import sys
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from mutua import choose, recover, Unavailable, Withdrawn, Offer, Model
+from mutua.lender import serve, idle_seconds
+from mutua.ring import buffered
+
+
+class Tests(unittest.TestCase):
+    model = Model(40, 28000, 2048, 40000, 1)
+    studio = Offer("desktop", 24000, 100000000, 1)
+
+    def test_local_first(self):
+        self.assertIsNone(choose(self.model, 30048, [], 42, 0).lender)
+
+    def test_smallest(self):
+        for local in range(3000, 30048, 285):
+            p = choose(self.model, local, [Offer("a", 32000, 1e9, 1)], 50, 600)
+            self.assertLessEqual(self.model.footprint(40-p.shares), local)
+            self.assertGreater(self.model.footprint(41-p.shares), local)
+            self.assertEqual(p.loan_mib, self.model.footprint(p.shares))
+
+    def test_rejections(self):
+        for hosts in ([], [Offer("a", 100, 1e8, 0)], [Offer("a", 32000, 1e8, 0, False)]):
+            with self.assertRaises(Unavailable):
+                choose(self.model, 16000, hosts, 10, 400)
+        with self.assertRaises(Unavailable):
+            choose(self.model, 16000, [self.studio], 10, 1)
+        with self.assertRaises(Unavailable):
+            choose(self.model, 2048, [self.studio], 1, 300)
+
+    def test_link(self):
+        slow = Offer("slow", 24000, 1e7, 2)
+        p = choose(self.model, 16000, [slow, self.studio], 1000, 2, cold=False)
+        self.assertEqual(p.lender, "desktop")
+        self.assertAlmostEqual(p.transfer_seconds, 1.4)
+        with self.assertRaises(ValueError):
+            choose(self.model, 30000, [], 3, float("nan"))
+
+    def test_replan(self):
+        place = Mock(side_effect=["a", Unavailable(), "b"])
+        attempt = Mock(side_effect=[Withdrawn(), "text"])
+        self.assertEqual(recover(place, attempt, poll=0.001), "text")
+        self.assertEqual(attempt.call_args.args, ("b",))
+
+    def test_bounds(self):
+        attempt = Mock(side_effect=Withdrawn())
+        with self.assertRaises(Withdrawn):
+            recover(lambda: None, attempt)
+        self.assertEqual(attempt.call_count, 2)
+        with self.assertRaises(Unavailable):
+            recover(Mock(side_effect=Unavailable()), attempt, wait_seconds=0)
+        with self.assertRaises(ValueError):
+            recover(lambda: None, Mock(side_effect=ValueError()))
+
+    def test_stream_commit(self):
+        delta = b'data: {"choices":[{"delta":{"content":"a"}}]}'
+        end = b'data: {"choices":[{"finish_reason":"stop"}]}'
+        done = b'data: [DONE]'
+        progress = Mock()
+        with self.assertRaises(EOFError):
+            buffered([delta], progress)
+        with self.assertRaises(ValueError):
+            buffered([delta, done], progress)
+        self.assertEqual(buffered([delta, end, done], progress), "a")
+        progress.assert_called_with(1)
+
+    def test_sensors(self):
+        with patch("subprocess.check_output", side_effect=["1", '"HIDIdleTime" = 9000000000', "2", "1", ""]):
+            self.assertEqual(idle_seconds(), 9)
+            self.assertLess(idle_seconds(), 0)
+            self.assertLess(idle_seconds(), 0)
+
+    def test_real_worker_return(self):
+        stop = threading.Event()
+        events = []
+        def notify(msg):
+            events.append(msg)
+            if len(events) == 4:
+                stop.set()
+        serve([sys.executable, "-c", "import time; time.sleep(60)"], stop,
+              idle=10, cooldown=0, poll=.02, sample=Mock(side_effect=[12, 0, OSError(), 12]), notify=notify)
+        self.assertEqual([e.split()[0] for e in events],
+                         ["started", "withdrawing", "released", "started", "released"])
+        for e in events[::3]:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(e.split()[1]), 0)
+
+class RecoveryChecks(unittest.TestCase):
+    # 1 January reverse trial. A reachable peer can already be a replacement.
+    def adapter(self):
+        from mutua.ring import Ring
+        import ssl
+        return Ring(["unused"], "m", 2, {"a": Mock()}, 12345, ssl.create_default_context())
+
+    def test_immediate_return(self):
+        from mutua import Placement
+        adapter = self.adapter()
+        adapter.start = Mock()
+        adapter.close = Mock()
+        adapter.child = Mock()
+        adapter.peers["a"].reachable.return_value = True
+        with patch("http.client.HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.__iter__.side_effect = [iter([]), iter([
+                b'data: {"choices":[{"delta":{"content":"retry"},"finish_reason":"stop"}]}',
+                b'data: [DONE]'])]
+            self.assertEqual(adapter.ask(lambda: Placement("a", 1, 10, 0, 0), []), "retry")
+            adapter.close.assert_called_once()
+
+    def test_occupied_port(self):
+        from mutua import Placement
+        import socket
+        with socket.socket() as listener, self.adapter() as adapter:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            adapter.port = listener.getsockname()[1]
+            with self.assertRaisesRegex(RuntimeError, "port"):
+                adapter.start(Placement(None, 0, 0, 0, 0))
+
+    def test_bad_json(self):
+        import subprocess
+        result = subprocess.run([sys.executable, "-B", "-m", "mutua", "plan", "-"],
+                                input="{", capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Traceback", result.stderr)
