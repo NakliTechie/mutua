@@ -1,0 +1,35 @@
+# Resuming a text request
+
+Use a dedicated single-slot Ring node and an enrolled worker. The same model,
+tokenizer and server build must remain in place for the call. Restrict access
+to trusted clients. The llama.cpp slot endpoints can read and write snapshots.
+
+Enable the worker's optional `--weight-cache` with a private SSD directory.
+Use a matching llama.cpp RPC build that caches only weight tensors. The worker
+keeps those files after withdrawal. Plan disk space and retention separately.
+
+On the laptop, adapt the context in borrow.py to opt in.
+
+```python
+from mutua.checkpoint import resume
+
+with Ring(cmd, args.model_id, profile.layers, {offer.name: peer},
+          args.port, tls, checkpoints=True) as ring:
+    answer = resume(ring, place, [{"role": "user", "content": question}],
+                    limit=256, interval=64, wait_seconds=90)
+```
+
+Every 64 generated tokens the laptop saves the attention state in a private
+temporary directory. It holds the exact token IDs in memory. After withdrawal
+it restores the last completed snapshot, supplies the unprocessed last token,
+and regenerates any unfinished interval. Before the first snapshot it starts
+over. A failed restore raises an error. The default permits one retry.
+
+Snapshots contain prompt and answer data. The adapter removes them when the
+call ends normally or raises. An abrupt process kill can leave temporary files.
+Keep the caller alive. A laptop restart loses the in-memory request state.
+
+Use plain text and greedy decoding only. Tool calls, sampled decoding and
+parallel requests on the same node are unsupported. Check the model's context
+and disk capacity before using long prompts. The reported cached and prefill
+counts indicate whether the backend reused the state.

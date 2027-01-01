@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -62,13 +63,14 @@ class Ring:
     """One caller per coordinator. Reuse within a context, then release its workers."""
 
     def __init__(self, command, model, layers, peers, port, tls, *, device="MTL0",
-                 startup=420, request_timeout=180, report=lambda event: None):
+                 startup=420, request_timeout=180, checkpoints=False, report=lambda event: None):
         if not tls.check_hostname or tls.verify_mode != ssl.CERT_REQUIRED:
             raise ValueError("Provide a verifying client TLS context")
         self.command = list(command)
         self.model, self.layers, self.peers = model, layers, peers
         self.port, self.tls, self.device = port, tls, device
         self.startup, self.request_timeout = startup, request_timeout
+        self.checkpoints = checkpoints
         self.report = report
         self.child = self.current = self.directory = None
 
@@ -115,7 +117,13 @@ class Ring:
             cmd.extend(["--ring", str(cfg)])
         log = root / "node.log"
         with log.open("wb") as out:
-            self.child = sp.Popen(cmd, stdout=out, stderr=sp.STDOUT, start_new_session=True)
+            env = os.environ.copy()
+            env.pop("LLAMA_ARG_SLOT_SAVE_PATH", None)
+            if self.checkpoints:
+                slots = root / "slots"
+                slots.mkdir(mode=0o700, exist_ok=True)
+                env["LLAMA_ARG_SLOT_SAVE_PATH"] = str(slots)
+            self.child = sp.Popen(cmd, stdout=out, stderr=sp.STDOUT, env=env, start_new_session=True)
         try:
             deadline = monotonic() + self.startup
             while monotonic() < deadline:
