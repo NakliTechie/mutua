@@ -109,8 +109,10 @@ pub async fn run(
         cmd.args(&pool.args);
         model::configure(&mut cmd, Some(&record));
     }
+    let stop = shutdown_signal()?;
     let mut child = cmd.kill_on_drop(true).spawn()?;
     let status = tokio::select! {
+        _=stop=>0,
         exit=child.wait()=>anyhow::bail!("Inference engine exited: {}",exit?),
         _=async {
             if let Some(pool)=&mut ring {pool.disconnected().await} else {std::future::pending().await}
@@ -121,7 +123,9 @@ pub async fn run(
             forward(listener,acceptor,expected,backend).await
         }=>{result?;0},
     };
-    child.kill().await?;
+    if child.try_wait()?.is_none() {
+        child.kill().await?;
+    }
     if status == 75 {
         std::process::exit(75)
     }

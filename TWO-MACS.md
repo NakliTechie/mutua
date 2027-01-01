@@ -65,7 +65,7 @@ offer is an admission estimate in MiB, not an operating system allocation limit.
 mutua lend --idle 15 --poll 0.25 --cooldown 5 --overlap-cooldown \
   --pause "$PAIR/pause" -- mutua-ring --data-dir "$PAIR/lender" worker \
   --listen "$LENDER:34827" --coordinator "$(cat "$PAIR/lender/peer.pin")" \
-  --device MTL0 --memory-mb 32768 --rpc-server "$PWD/bin/ggml-rpc-server" \
+  --device MTL0 --memory-mb 32768 \
   --weight-model "$MODEL"
 ```
 

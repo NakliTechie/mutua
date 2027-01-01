@@ -20,6 +20,15 @@ const PING: u8 = 1;
 const DATA: u8 = 2;
 const PROTOCOL: &[u8] = b"mutua/1";
 
+pub fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! { _=term.recv()=>{}, _=interrupt.recv()=>{} }
+    })
+}
+
 struct Identity {
     ca: String,
     cert: String,
@@ -69,8 +78,9 @@ pub async fn prepare(
     let mut config = pki::server_config(&id.ca, &id.cert, &id.key)?;
     Arc::make_mut(&mut config).alpn_protocols = vec![PROTOCOL.to_vec()];
     let acceptor = TlsAcceptor::from(config);
-    let listener = TcpListener::bind(listen).await?;
     Ok(async move {
+        // The borrower probes this socket. Publish it only after backend readiness.
+        let listener = TcpListener::bind(listen).await?;
         let (pulse, lease) = watch::channel(());
         let mut tasks = JoinSet::new();
         loop {

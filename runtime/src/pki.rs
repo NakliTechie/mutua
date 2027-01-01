@@ -30,7 +30,13 @@ pub fn pair(root: &Path) -> Result<()> {
         params.distinguished_name.push(DnType::CommonName, role);
         let cert = params.signed_by(&key, &issuer)?;
         fs::write(dir.join("node.pem"), cert.pem())?;
-        fs::write(dir.join("node.key"), key.serialize_pem())?;
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("node.key"))?
+            .write_all(key.serialize_pem().as_bytes())?;
         fs::write(dir.join("ca.pem"), issuer.pem())?;
     }
     for (role, peer) in [("borrower", "lender"), ("lender", "borrower")] {

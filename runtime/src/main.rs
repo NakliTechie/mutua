@@ -64,8 +64,9 @@ enum Action {
         /// Lower the automatic donation limit, in MiB (e.g. for dedicated VRAM)
         #[arg(long)]
         memory_mb: Option<u64>,
-        #[arg(long, default_value = "ggml-rpc-server")]
-        rpc_server: PathBuf,
+        /// Override the matching ggml-rpc-server next to this executable.
+        #[arg(long)]
+        rpc_server: Option<PathBuf>,
         /// Persist large model weights on this worker, isolated per coordinator pin.
         /// Use a private, trusted directory. The operator manages retention.
         #[arg(long)]
@@ -128,17 +129,11 @@ async fn main() -> Result<()> {
             let cache = weight_cache.map(|root| root.join(&coordinator));
             let serve =
                 mutua_ring::prepare(&cli.data_dir, listen, coordinator, port, budget).await?;
-            #[cfg(unix)]
-            let stop = {
-                use tokio::signal::unix::{signal, SignalKind};
-                let mut term = signal(SignalKind::terminate())?;
-                let mut interrupt = signal(SignalKind::interrupt())?;
-                async move {
-                    tokio::select! { _=term.recv()=>{}, _=interrupt.recv()=>{} }
-                }
+            let stop = mutua_ring::shutdown_signal()?;
+            let rpc_server = match rpc_server {
+                Some(path) => path.canonicalize()?,
+                None => std::env::current_exe()?.with_file_name("ggml-rpc-server"),
             };
-            #[cfg(not(unix))]
-            let stop = tokio::signal::ctrl_c();
             // prepare has validated the coordinator pin as 64 lowercase hex digits.
             let mut rpc = Command::new(rpc_server);
             rpc.env_clear();
